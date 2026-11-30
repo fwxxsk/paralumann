@@ -45,47 +45,6 @@ interface HeartParticle {
   soft: boolean;
 }
 
-interface YTPlayerInstance {
-  playVideo: () => void;
-  pauseVideo: () => void;
-  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
-  mute: () => void;
-  unMute: () => void;
-  setVolume: (vol: number) => void;
-  getCurrentTime: () => number;
-  getPlayerState: () => number;
-  destroy: () => void;
-}
-
-declare global {
-  interface Window {
-    YT?: {
-      Player: new (
-        el: HTMLElement | string,
-        opts: {
-          height?: string | number;
-          width?: string | number;
-          videoId: string;
-          playerVars?: Record<string, string | number>;
-          events?: {
-            onReady?: (e: { target: YTPlayerInstance }) => void;
-            onStateChange?: (e: { data: number }) => void;
-            onError?: () => void;
-          };
-        }
-      ) => YTPlayerInstance;
-      PlayerState?: {
-        ENDED: number;
-        PLAYING: number;
-        PAUSED: number;
-        BUFFERING: number;
-        CUED: number;
-      };
-    };
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
-
 export function mountLyricCode(container: HTMLElement, S: SongConfig): () => void {
   const root = document.documentElement.style;
   let destroyed = false;
@@ -121,8 +80,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     ...(S.ending || {}),
   };
   const OFFSET = S.offset || 0;
-  const AUDIO_SRC = S.audio || null;
-  const YT_CFG = S.youtube || null;
   const BEATS: Array<[number, number]> = Array.isArray(S.beats)
     ? S.beats
         .map((b): [number, number] => (Array.isArray(b) ? [b[0], b[1]] : [b, 1]))
@@ -158,10 +115,8 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
-  const hasGate = Boolean(AUDIO_SRC || YT_CFG);
-
   container.innerHTML = `
-    <div id="crt"><div id="world">
+    <div id="crt" class="wait"><div id="world">
       <div id="screenGlow"></div>
       <div id="tilt">
         <div id="tabs">${TABS.map((t, i) => `<span class="${i === 0 ? 'on' : ''}">${escAttr(t)}</span>`).join('')}</div>
@@ -173,7 +128,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
           <span>${escAttr(FILE)} · UTF-8</span>
           <button type="button" class="s-btn" id="btnPause">pause</button>
           <button type="button" class="s-btn" id="btnRestart">restart</button>
-          <button type="button" class="s-btn" id="btnAudio">+ audio</button>
         </div>
         <div id="editor"><div id="lines"></div></div>
         <div id="term"></div>
@@ -184,18 +138,11 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     <canvas id="dust"></canvas>
     <div id="flash"></div><div id="dim"></div><div id="moire"></div><div id="grain"></div><div id="vignette"></div>
     <div id="hint">// couldn't load the lyrics<br>// check your internet, or put a <b>lyrics.lrc</b> next to this page</div>
-    <input type="file" id="audioInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac" style="display:none" />
-    <div id="yt-holder" aria-hidden="true" style="position:fixed;left:-9999px;top:0;width:200px;height:200px;opacity:0.01;pointer-events:none;overflow:hidden;"></div>
-    ${
-      hasGate
-        ? `<div id="gate">
-            <div class="dedication">for my baby, czairah ^^</div>
-            <div><span class="p">$</span> node ${escAttr(FILE)}<span class="cursor blink"></span></div>
-            <small>click, tap, or press any key to run</small>
-            <button type="button" class="audio-pick" id="gatePick">+ attach local audio.mp3</button>
-          </div>`
-        : ''
-    }`;
+    <div id="gate">
+      <div class="dedication">for my baby, czairah ^^</div>
+      <div><span class="p">$</span> node ${escAttr(FILE)}<span class="cursor blink"></span></div>
+      <small>click, tap, or press any key to run</small>
+    </div>`;
 
   // Cached DOM references (avoids getElementById inside 60fps loop)
   const crtEl = $('crt');
@@ -216,21 +163,12 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
   const miniViewEl = $('miniView');
   const btnPause = $('btnPause');
   const btnRestart = $('btnRestart');
-  const btnAudio = $('btnAudio');
-  const audioInput = $<HTMLInputElement>('audioInput');
-
-  if (hasGate) crtEl.classList.add('wait');
 
   // ================= state =================
   let lines: LyricLine[] = [];
   let first = 0;
   let last = 0;
   let lyricFirst = 0;
-  let audio: HTMLAudioElement | null = null;
-  let audioLive = false;
-  let localAudioSelected = false;
-  let analyser: AnalyserNode | null = null;
-  let freq: Uint8Array<ArrayBuffer> | null = null;
   let beatIdx = 0;
   let clockStart: number | null = null;
   let paused = false;
@@ -241,15 +179,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
   let lastKey = '';
   let lastT = -1;
   const timeouts: number[] = [];
-
-  // YouTube audio state
-  let ytPlayer: YTPlayerInstance | null = null;
-  let ytReady = false;
-  let ytActive = Boolean(YT_CFG);
-  let ytUnmuted = false;
-  let ytPrimed = false;
-  let ytStartedPlayback = false;
-  let lastYtSyncCheck = 0;
 
   const safeTimeout = (fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -286,94 +215,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     }
     return null;
   };
-
-  // ================= YouTube IFrame API =================
-  function initYouTube() {
-    if (!YT_CFG || destroyed) return;
-    const holder = document.getElementById('yt-holder');
-    if (!holder) return;
-    const target = document.createElement('div');
-    target.id = 'yt-player-frame';
-    holder.appendChild(target);
-
-    const mountPlayer = () => {
-      if (destroyed || !window.YT?.Player || ytPlayer) return;
-      ytPlayer = new window.YT.Player(target, {
-        width: '200',
-        height: '200',
-        videoId: YT_CFG.videoId,
-        playerVars: {
-          autoplay: 0,
-          controls: 0,
-          disablekb: 1,
-          fs: 0,
-          modestbranding: 1,
-          playsinline: 1,
-          rel: 0,
-          start: Math.max(0, Math.floor(YT_CFG.startAt - 5)),
-          origin: window.location.origin,
-        },
-        events: {
-          onReady: (e) => {
-            if (destroyed) return;
-            ytReady = true;
-            e.target.setVolume(100);
-            if (started && ytActive && !localAudioSelected && !paused) {
-              primeOrPlayYouTube(clockTime());
-            }
-          },
-          onStateChange: (e) => {
-            if (destroyed || !ytActive || localAudioSelected) return;
-            // 1 = PLAYING, 0 = ENDED
-            if (e.data === 1 && !ytStartedPlayback) {
-              ytStartedPlayback = true;
-            }
-          },
-          onError: () => {
-            ytActive = false;
-            ytReady = false;
-          },
-        },
-      });
-    };
-
-    if (window.YT?.Player) {
-      mountPlayer();
-      return;
-    }
-
-    const prevReady = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      prevReady?.();
-      mountPlayer();
-    };
-
-    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
-      const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      document.head.appendChild(tag);
-    }
-  }
-
-  function primeOrPlayYouTube(songT: number) {
-    if (!YT_CFG || !ytPlayer || !ytReady || !ytActive || localAudioSelected) return;
-    const targetSec = Math.max(0, YT_CFG.startAt + songT);
-    if (songT < 0) {
-      ytPlayer.mute();
-      ytUnmuted = false;
-      ytPlayer.seekTo(targetSec, true);
-      ytPlayer.playVideo();
-      ytPrimed = true;
-    } else {
-      ytPlayer.seekTo(targetSec, true);
-      ytPlayer.unMute();
-      ytPlayer.setVolume(100);
-      ytUnmuted = true;
-      ytPlayer.playVideo();
-      ytPrimed = true;
-    }
-  }
 
   // ================= lyrics -> code =================
   function toCode(text: string, i: number, gap: number): CodeToken[] {
@@ -617,8 +458,7 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
       .map((_, i) => `<div class="line" id="L${i}"><span class="ln">${i + 1}</span><span class="code"></span></div>`)
       .join('');
     rendered = lines.map(() => '');
-    if (hasGate) armGate();
-    else begin();
+    armGate();
   }
 
   async function fetchLyrics(): Promise<string | null> {
@@ -665,185 +505,34 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     $('hint').style.display = 'block';
   }
 
-  // web-audio analyser for live beat detection (local file mode)
-  function attachAnalyser(el: HTMLAudioElement) {
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ac = new AudioCtx();
-      const src = ac.createMediaElementSource(el);
-      analyser = ac.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.6;
-      src.connect(analyser);
-      analyser.connect(ac.destination);
-      freq = new Uint8Array(analyser.frequencyBinCount);
-    } catch {
-      analyser = null;
-    }
-  }
-
-  function useAudio(el: HTMLAudioElement) {
-    audio = el;
-    audio.addEventListener('ended', () => {
-      if (destroyed) return;
-      audioLive = false;
-      paused = false;
-      clockStart = now() - (Number.isFinite(el.duration) ? el.duration : last);
-    });
-  }
-
-  function attachAudioFile(f: File) {
-    localAudioSelected = true;
-    ytActive = false;
-    if (ytPlayer && ytReady) {
-      try {
-        ytPlayer.pauseVideo();
-      } catch {
-        // ignore
-      }
-    }
-    if (audio) audio.pause();
-    const url = URL.createObjectURL(f);
-    useAudio(new Audio(url));
-    if (!BEATS.length && location.protocol !== 'file:' && audio) attachAnalyser(audio);
-    const gate = document.getElementById('gate');
-    if (gate) gate.remove();
-    if (!started) {
-      begin();
-    } else if (audio) {
-      const t = songTime();
-      if (t >= 0) {
-        audio.currentTime = t;
-        audioLive = true;
-        audio.play().catch(() => {
-          audioLive = false;
-        });
-      }
-    }
-  }
-
-  // ================= clock =================
+  // ================= clock (zero-delay internal clock) =================
   const now = () => performance.now() / 1000;
   const startTime = () => (typeof S.start === 'number' ? S.start : first - 0.3);
-  function clockTime() {
+  function songTime() {
     if (clockStart === null) return startTime();
     return paused ? pausedAt : now() - clockStart;
   }
-  function songTime() {
-    return audio && audioLive ? audio.currentTime : clockTime();
-  }
-  function syncAudio() {
-    if (localAudioSelected || (!ytActive && audio)) {
-      if (!audio || audioLive || paused || !started) return;
-      const t = clockTime();
-      const dur = audio.duration || Infinity;
-      if (t < 0 || t >= dur - 0.05) return;
-      audioLive = true;
-      audio.currentTime = t;
-      const p = audio.play();
-      if (p && p.catch) {
-        p.catch(() => {
-          audioLive = false;
-          clockStart = now() - t;
-          audio = null;
-        });
-      }
-      return;
-    }
-
-    if (YT_CFG && ytActive && ytPlayer && ytReady && started && !paused) {
-      const t = clockTime();
-      if (!ytPrimed) {
-        primeOrPlayYouTube(t);
-        return;
-      }
-      if (t >= 0 && !ytUnmuted) {
-        ytUnmuted = true;
-        ytPlayer.unMute();
-        ytPlayer.setVolume(100);
-        // Ensure playback is at exact 00:00.00 when lyrics start
-        const ytT = ytPlayer.getCurrentTime() - YT_CFG.startAt;
-        if (Math.abs(ytT - t) > 0.35) {
-          ytPlayer.seekTo(YT_CFG.startAt + t, true);
-        }
-        if (ytPlayer.getPlayerState() !== 1) ytPlayer.playVideo();
-      }
-      // Smoothly lock local 60fps clock to YouTube playback position (checked every ~0.4s)
-      const perf = now();
-      if (t >= 0.3 && t < last + 3 && perf - lastYtSyncCheck > 0.4) {
-        lastYtSyncCheck = perf;
-        const state = ytPlayer.getPlayerState();
-        if (state === 1) {
-          const ytRel = ytPlayer.getCurrentTime() - YT_CFG.startAt;
-          const drift = ytRel - t;
-          if (Math.abs(drift) > 0.28) {
-            clockStart = perf - ytRel;
-          }
-        }
-      }
-    }
-  }
 
   function updatePauseLabel() {
-    const isP = audio && audioLive ? audio.paused : paused;
-    btnPause.textContent = isP ? 'play' : 'pause';
+    btnPause.textContent = paused ? 'play' : 'pause';
   }
 
   function togglePause() {
     if (!started) return;
-    if (audio && audioLive) {
-      if (audio.paused) audio.play().catch(() => {});
-      else audio.pause();
-    } else if (paused) {
+    if (paused) {
       clockStart = now() - pausedAt;
       paused = false;
-      if (ytActive && ytPlayer && ytReady && !localAudioSelected) {
-        ytPlayer.playVideo();
-      }
-      syncAudio();
     } else {
-      pausedAt = clockTime();
+      pausedAt = songTime();
       paused = true;
-      if (ytActive && ytPlayer && ytReady && !localAudioSelected) {
-        ytPlayer.pauseVideo();
-      }
     }
     updatePauseLabel();
   }
 
   function seek(t: number) {
-    if (localAudioSelected && audio) {
-      t = Math.max(Math.min(0, startTime()), t);
-      const wasPaused = audioLive ? audio.paused : paused;
-      audio.pause();
-      audioLive = false;
-      clockStart = now() - t;
-      paused = wasPaused;
-      pausedAt = t;
-      syncAudio();
-      updatePauseLabel();
-      return;
-    }
-
     t = Math.max(startTime(), t);
     if (paused) pausedAt = t;
     else clockStart = now() - t;
-
-    if (YT_CFG && ytActive && ytPlayer && ytReady && !localAudioSelected) {
-      const targetSec = Math.max(0, YT_CFG.startAt + t);
-      if (t < 0) {
-        ytPlayer.mute();
-        ytUnmuted = false;
-      } else {
-        ytPlayer.unMute();
-        ytPlayer.setVolume(100);
-        ytUnmuted = true;
-      }
-      ytPlayer.seekTo(targetSec, true);
-      if (!paused) ytPlayer.playVideo();
-    }
     updatePauseLabel();
   }
 
@@ -860,77 +549,38 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     crtEl.classList.remove('wait');
     if (Number.isFinite(JUMP)) {
       clockStart = now() - JUMP;
-      syncAudio();
       return;
     }
     clockStart = now() - startTime();
     crtEl.classList.add('boot');
-    syncAudio();
     updatePauseLabel();
-  }
-
-  if (AUDIO_SRC) {
-    const el = new Audio(AUDIO_SRC);
-    el.preload = 'auto';
-    el.addEventListener('error', () => {
-      if (audio === el) {
-        audio = null;
-        audioLive = false;
-      }
-    });
-    useAudio(el);
   }
 
   let cleanupGate: (() => void) | null = null;
   function armGate() {
     const gate = document.getElementById('gate');
-    if (!gate) return;
+    if (!gate) {
+      begin();
+      return;
+    }
     gate.classList.add('ready');
-    const gatePick = document.getElementById('gatePick');
 
     const go = (e?: Event) => {
       if (e && e.type === 'keydown' && ['F5', 'F12'].includes((e as KeyboardEvent).key)) return;
-      if (e && gatePick && (e.target === gatePick || gatePick.contains(e.target as Node))) return;
       cleanupGate?.();
       if (e) {
         e.preventDefault();
         e.stopPropagation();
       }
       gate.remove();
-
-      // Prime audio inside the user gesture so mobile Safari/Chrome allow playback
-      if (YT_CFG && ytActive && !localAudioSelected && ytPlayer && ytReady) {
-        primeOrPlayYouTube(Number.isFinite(JUMP) ? JUMP : startTime());
-      } else if (audio) {
-        if (!BEATS.length && location.protocol !== 'file:') attachAnalyser(audio);
-        audio.muted = true;
-        const p = audio.play();
-        const unmute = () => {
-          if (!audio) return;
-          if (!audioLive) {
-            audio.pause();
-            audio.currentTime = 0;
-          }
-          audio.muted = false;
-        };
-        if (p && p.then) p.then(unmute, () => { if (audio) audio.muted = false; });
-        else unmute();
-      }
       begin();
     };
-
-    const onGatePick = (e: Event) => {
-      e.stopPropagation();
-      audioInput.click();
-    };
-    gatePick?.addEventListener('click', onGatePick);
 
     window.addEventListener('pointerdown', go);
     window.addEventListener('keydown', go, true);
     cleanupGate = () => {
       window.removeEventListener('pointerdown', go);
       window.removeEventListener('keydown', go, true);
-      gatePick?.removeEventListener('click', onGatePick);
     };
   }
 
@@ -942,8 +592,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
   let panX = 0;
   let panTarget = 0;
   let kbGlow = 0;
-  let beatAvg = 0;
-  let beatCool = 0;
   let bpmBoost = 0;
   const bpmBase = 72;
   let beatPhase = 0;
@@ -1222,9 +870,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     if (e > END.powerOffAt && !fired.has('off')) {
       fired.add('off');
       crtEl.classList.add('off');
-      if (ytPlayer && ytReady && ytActive && !localAudioSelected) {
-        ytPlayer.pauseVideo();
-      }
     }
   }
 
@@ -1234,7 +879,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
   let DW = 0;
   let DH = 0;
 
-  // Pre-render one radial glow sprite once
   const dustSprite = document.createElement('canvas');
   dustSprite.width = 32;
   dustSprite.height = 32;
@@ -1321,15 +965,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     sizeDust();
     lineH = 0;
   };
-  const onDragOver = (e: DragEvent) => e.preventDefault();
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    const files = e.dataTransfer ? [...e.dataTransfer.files] : [];
-    const f = files.find(
-      (file) => file.type.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|flac|aac)$/i.test(file.name)
-    );
-    if (f) attachAudioFile(f);
-  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (!started) return;
     if (e.code === 'Space') {
@@ -1370,13 +1005,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     togglePause();
   };
 
-  const onAudioInput = (e: Event) => {
-    const input = e.target as HTMLInputElement;
-    const f = input.files?.[0];
-    if (f) attachAudioFile(f);
-    input.value = '';
-  };
-
   const onBtnPause = (e: Event) => {
     e.stopPropagation();
     togglePause();
@@ -1385,22 +1013,14 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     e.stopPropagation();
     restart();
   };
-  const onBtnAudio = (e: Event) => {
-    e.stopPropagation();
-    audioInput.click();
-  };
 
   window.addEventListener('resize', onResize);
-  window.addEventListener('dragover', onDragOver);
-  window.addEventListener('drop', onDrop);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('touchstart', onTouchStart, { passive: true });
   window.addEventListener('touchend', onTouchEnd, { passive: true });
   editorEl.addEventListener('click', onEditorClick);
-  audioInput.addEventListener('change', onAudioInput);
   btnPause.addEventListener('click', onBtnPause);
   btnRestart.addEventListener('click', onBtnRestart);
-  btnAudio.addEventListener('click', onBtnAudio);
 
   // ================= main loop =================
   let curIdx = -2;
@@ -1430,7 +1050,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     const mobileMode = isLowPowerViewport();
 
     if (started && lines.length) {
-      syncAudio();
       const t = songTime();
       if (t < lastT - 0.05) {
         fired.clear();
@@ -1545,20 +1164,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
       }
       if (idx < 0) panTarget = 0;
       renderEnding(t);
-
-      if (analyser && audio && !audio.paused && freq) {
-        analyser.getByteFrequencyData(freq);
-        let bass = 0;
-        for (let b = 1; b < 12; b++) bass += freq[b];
-        bass /= 11 * 255;
-        beatAvg += (bass - beatAvg) * Math.min(1, dt * 2.5);
-        beatCool -= dt;
-        if (bass > beatAvg * 1.18 && bass > 0.45 && beatCool <= 0) {
-          beatCool = 0.28;
-          hit(0.18, { zoom: 0.01 });
-          kbGlow = Math.max(kbGlow, 0.8);
-        }
-      }
     }
 
     const sadEnd = endE !== null && END.mood === 'sad';
@@ -1598,7 +1203,7 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     punch *= Math.exp(-dt * 7);
     flash = Math.max(0, flash - dt * 3.2);
     focus = Math.max(0, focus - dt * 9);
-    kbGlow = Math.max(kbGlow - dt * 2.5);
+    kbGlow = Math.max(0, kbGlow - dt * 2.5);
     if (kbGlow < 0.05 && !kcIsBase) {
       root.setProperty('--kc', COLORS.keys);
       kcIsBase = true;
@@ -1667,7 +1272,6 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     rafId = requestAnimationFrame(frame);
   }
 
-  initYouTube();
   loadLyrics();
   rafId = requestAnimationFrame(frame);
 
@@ -1676,29 +1280,13 @@ export function mountLyricCode(container: HTMLElement, S: SongConfig): () => voi
     cancelAnimationFrame(rafId);
     timeouts.forEach((id) => clearTimeout(id));
     cleanupGate?.();
-    if (ytPlayer) {
-      try {
-        ytPlayer.destroy();
-      } catch {
-        // ignore
-      }
-      ytPlayer = null;
-    }
-    if (audio) {
-      audio.pause();
-      audio = null;
-    }
     window.removeEventListener('resize', onResize);
-    window.removeEventListener('dragover', onDragOver);
-    window.removeEventListener('drop', onDrop);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('touchstart', onTouchStart);
     window.removeEventListener('touchend', onTouchEnd);
     editorEl.removeEventListener('click', onEditorClick);
-    audioInput.removeEventListener('change', onAudioInput);
     btnPause.removeEventListener('click', onBtnPause);
     btnRestart.removeEventListener('click', onBtnRestart);
-    btnAudio.removeEventListener('click', onBtnAudio);
     container.innerHTML = '';
   };
 }

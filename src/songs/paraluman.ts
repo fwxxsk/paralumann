@@ -71,25 +71,17 @@ export interface SongConfig {
   };
   lrc?: string;
   lrclib?: { artist: string; track: string };
-  youtube?: { videoId: string; startAt: number };
 }
 
 /**
  * Song configuration for the Lyric Code engine:
  * "Paraluman" by Adie (bridge through final chorus & outro, 3:25.64 -> 5:04.43, 98.79s).
- *
- * Synced to the official studio recording (90 BPM, ~0.6667s per beat).
- * Plays synced YouTube audio (Official Lyric Video) or any drag-and-dropped local audio.mp3;
- * falls back seamlessly to the internal clock if offline.
+ * Runs smoothly on its internal synced clock with zero audio delay.
  */
 export const PARALUMAN_SONG: SongConfig = {
   title: 'Paraluman',
   artist: 'Adie',
-  audio: 'audio.mp3',
-  youtube: {
-    videoId: '1ozScYqgUgw',
-    startAt: 205.64,
-  },
+  audio: null,
   start: -4.3,
   shake: 0.9,
   typos: true,
